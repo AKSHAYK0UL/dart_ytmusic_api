@@ -36,10 +36,10 @@ class YTMusic {
   // It is used as a fallback by [getPlaylistVideos] when the fast internal
   // browse endpoint rejects a non-music YouTube playlist.
   // You can also supply or override it later via [initialize].
-  YTMusic({String? apiKey}) {
+  YTMusic({String? apiKey, String? userAgent}) {
     cookieJar = CookieJar();
     config = {
-      if (apiKey != null && apiKey.isNotEmpty) 'INNERTUBE_API_KEY': apiKey,
+      'INNERTUBE_API_KEY': 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8',
       'INNERTUBE_API_VERSION': 'v1',
       'INNERTUBE_CLIENT_NAME': 'WEB_REMIX',
       'INNERTUBE_CLIENT_VERSION': '1.20241104.01.00',
@@ -50,11 +50,17 @@ class YTMusic {
     };
     _client = http.Client();
     _baseHeaders = {
-      "User-Agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      "User-Agent": userAgent ??
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
       "Accept": "*/*",
       "Accept-Language": "en-US,en;q=0.9",
     };
+  }
+
+  void setUserAgent(String userAgent) {
+    if (userAgent.isNotEmpty) {
+      _baseHeaders['User-Agent'] = userAgent;
+    }
   }
 
   late CookieJar cookieJar;
@@ -138,7 +144,12 @@ class YTMusic {
     String? hl,
     String? ytMusicHomeRawHtml,
     String? dataApiKey,
+    String? userAgent,
   }) async {
+    if (userAgent != null && userAgent.isNotEmpty) {
+      setUserAgent(userAgent);
+    }
+
     if (cookies != null && cookies.isNotEmpty) {
       setCookies(cookies);
     }
@@ -268,11 +279,16 @@ class YTMusic {
     final headers = <String, String>{
       ..._baseHeaders,
       "origin": origin,
+      "Origin": origin,
       "x-origin": origin,
+      "referer": "https://music.youtube.com/",
+      "Referer": "https://music.youtube.com/",
       if (authHeader != null) "Authorization": authHeader,
+      if (authHeader != null) "authorization": authHeader,
       if (authHeader != null) "X-Goog-AuthUser": "0",
-        if (authHeader == null && config['VISITOR_DATA']?.isNotEmpty == true)
-          "X-Goog-Visitor-Id": config['VISITOR_DATA']!,
+      if (authHeader != null) "x-goog-authuser": "0",
+      if (authHeader == null && config['VISITOR_DATA']?.isNotEmpty == true)
+        "X-Goog-Visitor-Id": config['VISITOR_DATA']!,
       "X-YouTube-Client-Name": config['INNERTUBE_CONTEXT_CLIENT_NAME'] ?? '67',
       "X-YouTube-Client-Version":
           config['INNERTUBE_CLIENT_VERSION'] ?? '1.20241104.01.00',
@@ -314,20 +330,7 @@ class YTMusic {
           "utcOffsetMinutes": -DateTime.now().timeZoneOffset.inMinutes,
         },
         "request": {
-          "internalExperimentFlags": [
-            {
-              "key": "force_music_enable_outertube_tastebuilder_browse",
-              "value": "true",
-            },
-            {
-              "key": "force_music_enable_outertube_playlist_detail_browse",
-              "value": "true",
-            },
-            {
-              "key": "force_music_enable_outertube_search_suggestions",
-              "value": "true",
-            },
-          ],
+          "internalExperimentFlags": [],
           "sessionIndex": {},
         },
         "user": {
@@ -417,14 +420,24 @@ class YTMusic {
 
       final headers = <String, String>{
         ..._baseHeaders,
-        if (effectiveCookies.isNotEmpty) 'cookie': effectiveCookies,
-        if (authHeader != null) 'authorization': authHeader,
-        if (authHeader != null) 'x-goog-authuser': '0',
+        if (effectiveCookies.isNotEmpty) ...{
+          'cookie': effectiveCookies,
+          'Cookie': effectiveCookies,
+        },
+        if (authHeader != null) ...{
+          'authorization': authHeader,
+          'Authorization': authHeader,
+          'x-goog-authuser': '0',
+          'X-Goog-AuthUser': '0',
+        },
         'referer': 'https://music.youtube.com/',
+        'Referer': 'https://music.youtube.com/',
         'origin': origin,
+        'Origin': origin,
       };
 
       final res = await _client.get(targetUri, headers: headers);
+      print('reportPlayback tracking ping: uri=$targetUri, status=${res.statusCode}');
       return res.statusCode >= 200 && res.statusCode < 400;
     } catch (_) {
       return false;
@@ -1631,8 +1644,8 @@ class YTMusic {
               traverseList(homeResponse, ["sectionListRenderer", "contents"]);
           sections.addAll(extracted);
           if (extracted.isEmpty) {
-            final direct = traverse(
-                homeResponse, ["tabRenderer", "sectionListRenderer", "contents"]);
+            final direct = traverse(homeResponse,
+                ["tabRenderer", "sectionListRenderer", "contents"]);
             if (direct is List) {
               sections.addAll(direct);
             }
@@ -1640,7 +1653,8 @@ class YTMusic {
         }
 
         // Follow continuation pages of feMusicHome to load all personalized shelves
-        dynamic continuation = _extractSectionListContinuationToken(homeResponse);
+        dynamic continuation =
+            _extractSectionListContinuationToken(homeResponse);
         final seen = <String>{};
         var pageCount = 0;
 
@@ -1841,7 +1855,8 @@ class YTMusic {
         }
 
         // Continuation for guest feed
-        dynamic continuation = _extractSectionListContinuationToken(responses[0]);
+        dynamic continuation =
+            _extractSectionListContinuationToken(responses[0]);
         final seen = <String>{};
         var pageCount = 0;
 
@@ -1904,7 +1919,7 @@ class YTMusic {
         }
       }
 
-      // 4. Parse sections using the accurate parser 
+      // 4. Parse sections using the accurate parser
       final seenTitles = <String>{};
       final result = <HomeSection>[];
 
@@ -1923,7 +1938,8 @@ class YTMusic {
                 ? e.title.toLowerCase().trim()
                 : e.stableTitle;
             return eTitle == cleanTitle ||
-                (e.stableTitle.isNotEmpty && e.stableTitle == section.stableTitle);
+                (e.stableTitle.isNotEmpty &&
+                    e.stableTitle == section.stableTitle);
           });
 
           if (existingIdx == -1) {
