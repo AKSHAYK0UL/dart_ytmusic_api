@@ -1640,6 +1640,17 @@ class YTMusic {
               sections.addAll(direct);
             }
           }
+          if (sections.isEmpty) {
+            try {
+              final tab = homeResponse?['contents']
+                  ?['singleColumnBrowseResultsRenderer']?['tabs']?[0]
+                  ?['tabRenderer'];
+              final c = tab?['content']?['sectionListRenderer']?['contents'];
+              if (c is List) {
+                sections.addAll(c);
+              }
+            } catch (_) {}
+          }
         }
 
         // Follow continuation pages of feMusicHome to load all personalized shelves
