@@ -425,7 +425,8 @@ class YTMusic {
       };
 
       final res = await _client.get(targetUri, headers: headers);
-      print('reportPlayback tracking ping: uri=$targetUri, status=${res.statusCode}');
+      print(
+          'reportPlayback tracking ping: uri=$targetUri, status=${res.statusCode}');
       return res.statusCode >= 200 && res.statusCode < 400;
     } catch (_) {
       return false;
@@ -1643,7 +1644,7 @@ class YTMusic {
           if (sections.isEmpty) {
             try {
               final tab = homeResponse?['contents']
-                  ?['singleColumnBrowseResultsRenderer']?['tabs']?[0]
+                      ?['singleColumnBrowseResultsRenderer']?['tabs']?[0]
                   ?['tabRenderer'];
               final c = tab?['content']?['sectionListRenderer']?['contents'];
               if (c is List) {
