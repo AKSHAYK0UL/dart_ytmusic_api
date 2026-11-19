@@ -78,6 +78,9 @@ class YTMusic {
   // will update the account's watch history on Google's servers.
   bool get isAuthenticated => _isAuthenticated;
 
+  // Returns the loaded raw cookie string.
+  String? get cookieString => _cookieString;
+
   // Returns the current SAPISID / 3PAPISID value from loaded cookies, if present.
   String? get sapisid =>
       _cookieMap['__Secure-3PAPISID'] ??
@@ -197,7 +200,6 @@ class YTMusic {
       final headers = {..._baseHeaders};
       if (effectiveCookies.isNotEmpty) {
         headers['Cookie'] = effectiveCookies;
-        headers['cookie'] = effectiveCookies;
       }
       final response = await _client.get(uri, headers: headers);
 
@@ -278,15 +280,11 @@ class YTMusic {
 
     final headers = <String, String>{
       ..._baseHeaders,
-      "origin": origin,
       "Origin": origin,
-      "x-origin": origin,
-      "referer": "https://music.youtube.com/",
+      "X-Origin": origin,
       "Referer": "https://music.youtube.com/",
       if (authHeader != null) "Authorization": authHeader,
-      if (authHeader != null) "authorization": authHeader,
       if (authHeader != null) "X-Goog-AuthUser": "0",
-      if (authHeader != null) "x-goog-authuser": "0",
       if (authHeader == null && config['VISITOR_DATA']?.isNotEmpty == true)
         "X-Goog-Visitor-Id": config['VISITOR_DATA']!,
       "X-YouTube-Client-Name": config['INNERTUBE_CONTEXT_CLIENT_NAME'] ?? '67',
@@ -302,7 +300,6 @@ class YTMusic {
 
     if (effectiveCookies.isNotEmpty) {
       headers['Cookie'] = effectiveCookies;
-      headers['cookie'] = effectiveCookies;
     }
 
     final requestBody = {
@@ -420,19 +417,10 @@ class YTMusic {
 
       final headers = <String, String>{
         ..._baseHeaders,
-        if (effectiveCookies.isNotEmpty) ...{
-          'cookie': effectiveCookies,
-          'Cookie': effectiveCookies,
-        },
-        if (authHeader != null) ...{
-          'authorization': authHeader,
-          'Authorization': authHeader,
-          'x-goog-authuser': '0',
-          'X-Goog-AuthUser': '0',
-        },
-        'referer': 'https://music.youtube.com/',
+        if (effectiveCookies.isNotEmpty) 'Cookie': effectiveCookies,
+        if (authHeader != null) 'Authorization': authHeader,
+        if (authHeader != null) 'X-Goog-AuthUser': '0',
         'Referer': 'https://music.youtube.com/',
-        'origin': origin,
         'Origin': origin,
       };
 
@@ -554,7 +542,9 @@ class YTMusic {
           'state': 'playing',
           'cl': config['PAGE_CL'] ?? '',
           'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
-          'cver': config['INNERTUBE_CLIENT_VERSION'] ?? '',
+          'cver': (config['INNERTUBE_CLIENT_VERSION']?.isNotEmpty == true)
+              ? config['INNERTUBE_CLIENT_VERSION']!
+              : '1.20241104.01.00',
           'hl': config['HL'] ?? 'en',
           'cr': config['GL'] ?? 'US',
         },
