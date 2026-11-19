@@ -82,10 +82,23 @@ class YTMusic {
   String? get cookieString => _cookieString;
 
   // Returns the current SAPISID / 3PAPISID value from loaded cookies, if present.
-  String? get sapisid =>
-      _cookieMap['__Secure-3PAPISID'] ??
-      _cookieMap['SAPISID'] ??
-      _cookieMap['__Secure-1PAPISID'];
+  String? get sapisid {
+    final direct = _cookieMap['__Secure-3PAPISID'] ??
+        _cookieMap['SAPISID'] ??
+        _cookieMap['__Secure-1PAPISID'];
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    for (final entry in _cookieMap.entries) {
+      final k = entry.key.toLowerCase();
+      if ((k == '__secure-3papisid' ||
+              k == 'sapisid' ||
+              k == '__secure-1papisid') &&
+          entry.value.isNotEmpty) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
 
   // Computes the SAPISIDHASH authorization header required by Google InnerTube.
   String? _generateSapisidHash(String origin) {
@@ -108,7 +121,10 @@ class YTMusic {
       final eqIdx = trimmed.indexOf('=');
       if (eqIdx != -1) {
         final key = trimmed.substring(0, eqIdx).trim();
-        final val = trimmed.substring(eqIdx + 1).trim();
+        var val = trimmed.substring(eqIdx + 1).trim();
+        if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+          val = val.substring(1, val.length - 1);
+        }
         _cookieMap[key] = val;
         try {
           final cookie = Cookie.fromSetCookieValue('$key=$val');
