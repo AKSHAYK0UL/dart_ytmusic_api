@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:crypto/crypto.dart';
@@ -14,6 +15,20 @@ import 'package:dart_ytmusic_api/parsers/video_parser.dart';
 import 'package:dart_ytmusic_api/types.dart';
 import 'package:dart_ytmusic_api/utils/traverse.dart';
 import 'package:http/http.dart' as http;
+
+class _PlaybackSession {
+  final String cpn;
+  final String? playbackUrl;
+  final String? watchtimeUrl;
+  final DateTime createdAt;
+
+  _PlaybackSession({
+    required this.cpn,
+    this.playbackUrl,
+    this.watchtimeUrl,
+    required this.createdAt,
+  });
+}
 
 class YTMusic {
   // Creates a new YTMusic client.
@@ -360,66 +375,36 @@ class YTMusic {
     }
   }
 
-  // Reports a song playback to YouTube Music's servers, which updates the
-  // account's watch history and drives personalised recommendations in [getHome].
+  final Map<String, _PlaybackSession> _playbackSessions = {};
 
-  // Call this once per song, ideally when the song finishes or when the user
-  // skips to the next track.
-
-  // [videoId]        — the song's YouTube videoId (e.g. `"dQw4w9WgXcQ"`)
-  // [songDuration]   — total duration of the song in seconds
-  // [listenedSeconds] — how many seconds the user actually listened to.
-  //                    Defaults to [songDuration] (full listen).
-  //                    Pass a lower value if the user skipped early.
-  //
-  // Does nothing if the instance is not authenticated (no cookies loaded).
-  // Errors are silently swallowed so a reporting failure never disrupts playback.
-  Future<void> reportPlayback({
-    required String videoId,
-    required int songDuration,
-    int? listenedSeconds,
-  }) async {
-    if (!_isAuthenticated) return;
-
-    final actualListened = listenedSeconds ?? songDuration;
-
-    // Generate a random 16-character content playback nonce (cpn).
-    // YouTube uses this to deduplicate pings — each play session needs a unique one.
-    const cpnChars =
+  String _generateCpn() {
+    const chars =
         'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    final random = DateTime.now().microsecondsSinceEpoch;
-    final cpn = List.generate(16, (i) {
-      // Simple deterministic shuffle — good enough for a nonce
-      return cpnChars[(random ~/ (1 << i)) % cpnChars.length];
-    }).join();
+    final random = Random.secure();
+    return List.generate(16, (_) => chars[random.nextInt(chars.length)]).join();
+  }
 
-    final uri =
-        Uri.parse('https://www.youtube.com/api/stats/watchtime').replace(
-      queryParameters: {
-        'ns': 'yt',
-        'el': 'detailpage',
-        'cpn': cpn,
-        'docid': videoId,
-        'ver': '2',
-        'cmt': actualListened.toString(),
-        'len': songDuration.toString(),
-        'st': '0',
-        'et': actualListened.toString(),
-        'state': 'playing',
-        'cl': config['PAGE_CL'] ?? '',
-        'ei': config['VISITOR_DATA'] ?? '',
-        'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
-        'cver': config['INNERTUBE_CLIENT_VERSION'] ?? '',
-        'hl': config['HL'] ?? 'en',
-        'cr': config['GL'] ?? 'US',
-        'muted': '0',
-        'volume': '100',
-        'fs': '0',
-      },
-    );
-
+  Future<bool> _sendTrackingPing({
+    String? baseUrl,
+    Map<String, String>? queryParams,
+    Uri? uri,
+  }) async {
     try {
-      final cookies = await cookieJar.loadForRequest(uri);
+      Uri targetUri;
+      if (uri != null) {
+        targetUri = uri;
+      } else if (baseUrl != null) {
+        final parsed = Uri.parse(baseUrl);
+        final mergedParams = Map<String, String>.from(parsed.queryParameters);
+        if (queryParams != null) {
+          mergedParams.addAll(queryParams);
+        }
+        targetUri = parsed.replace(queryParameters: mergedParams);
+      } else {
+        return false;
+      }
+
+      final cookies = await cookieJar.loadForRequest(targetUri);
       final cookieString =
           cookies.map((c) => '${c.name}=${c.value}').join('; ');
       final effectiveCookies =
@@ -427,7 +412,8 @@ class YTMusic {
               ? _cookieString!
               : cookieString;
 
-      final authHeader = _generateSapisidHash('https://music.youtube.com');
+      const origin = 'https://music.youtube.com';
+      final authHeader = _generateSapisidHash(origin);
 
       final headers = <String, String>{
         ..._baseHeaders,
@@ -435,13 +421,150 @@ class YTMusic {
         if (authHeader != null) 'authorization': authHeader,
         if (authHeader != null) 'x-goog-authuser': '0',
         'referer': 'https://music.youtube.com/',
-        'origin': 'https://music.youtube.com',
+        'origin': origin,
       };
 
-      await _client.get(uri, headers: headers);
+      final res = await _client.get(targetUri, headers: headers);
+      return res.statusCode >= 200 && res.statusCode < 400;
     } catch (_) {
-      // Silently ignore a failed ping must never interrupt playback
+      return false;
     }
+  }
+
+  // Reports a song playback to YouTube Music's servers, which updates the
+  // account's watch history and drives personalised recommendations in [getHome].
+  //
+  // Call this when a song begins playing (e.g. after ~10 seconds of playback)
+  // and again when the song finishes or is skipped.
+  //
+  // [videoId]         — the song's YouTube videoId (e.g. "dQw4w9WgXcQ")
+  // [songDuration]    — total duration of the song in seconds
+  // [listenedSeconds] — how many seconds the user actually listened to.
+  //                     Defaults to [songDuration] (full listen).
+  //                     Pass a lower value if the user skipped early.
+  // [cpn]             — optional client playback nonce; auto-generated if omitted.
+  //
+  // Does nothing if the instance is not authenticated (no cookies loaded).
+  // Errors are silently caught so reporting never disrupts playback.
+  Future<bool> reportPlayback({
+    required String videoId,
+    required int songDuration,
+    int? listenedSeconds,
+    String? cpn,
+  }) async {
+    if (!_isAuthenticated) return false;
+    if (videoId.isEmpty) return false;
+
+    final effectiveDuration = songDuration > 0 ? songDuration : 180;
+    final actualListened =
+        (listenedSeconds ?? effectiveDuration).clamp(1, effectiveDuration);
+
+    // Prune stale sessions older than 2 hours
+    final now = DateTime.now();
+    _playbackSessions.removeWhere(
+      (_, s) => now.difference(s.createdAt).inHours >= 2,
+    );
+
+    // Retrieve or create playback session
+    _PlaybackSession? session = _playbackSessions[videoId];
+
+    if (session == null) {
+      final sessionCpn = cpn ?? _generateCpn();
+      String? playbackUrl;
+      String? watchtimeUrl;
+
+      try {
+        final playerData = await constructRequest("player", body: {
+          "videoId": videoId,
+          "contentCheckOk": true,
+          "racyCheckOk": true,
+        });
+
+        if (playerData is Map) {
+          final tracking = playerData['playbackTracking'];
+          if (tracking is Map) {
+            playbackUrl =
+                tracking['videostatsPlaybackUrl']?['baseUrl']?.toString();
+            watchtimeUrl =
+                tracking['videostatsWatchtimeUrl']?['baseUrl']?.toString();
+          }
+        }
+      } catch (_) {}
+
+      session = _PlaybackSession(
+        cpn: sessionCpn,
+        playbackUrl: playbackUrl,
+        watchtimeUrl: watchtimeUrl,
+        createdAt: now,
+      );
+      _playbackSessions[videoId] = session;
+
+      // 1. Initial playback start ping (registers play session on YouTube)
+      if (playbackUrl != null && playbackUrl.isNotEmpty) {
+        await _sendTrackingPing(
+          baseUrl: playbackUrl,
+          queryParams: {'cpn': session.cpn},
+        );
+      }
+    }
+
+    // 2. Watchtime ping (registers watched seconds & marks song in Watch History)
+    var success = false;
+    if (session.watchtimeUrl != null && session.watchtimeUrl!.isNotEmpty) {
+      success = await _sendTrackingPing(
+        baseUrl: session.watchtimeUrl!,
+        queryParams: {
+          'cpn': session.cpn,
+          'cmt': actualListened.toString(),
+          'len': effectiveDuration.toString(),
+          'st': '0',
+          'et': actualListened.toString(),
+          'state': 'playing',
+        },
+      );
+    }
+
+    // 3. Fallback direct watchtime ping if playbackTracking URLs weren't available
+    if (!success) {
+      final fallbackUri =
+          Uri.parse('https://s.youtube.com/api/stats/watchtime').replace(
+        queryParameters: {
+          'ns': 'yt',
+          'el': 'detailpage',
+          'cpn': session.cpn,
+          'docid': videoId,
+          'ver': '2',
+          'cmt': actualListened.toString(),
+          'len': effectiveDuration.toString(),
+          'st': '0',
+          'et': actualListened.toString(),
+          'state': 'playing',
+          'cl': config['PAGE_CL'] ?? '',
+          'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
+          'cver': config['INNERTUBE_CLIENT_VERSION'] ?? '',
+          'hl': config['HL'] ?? 'en',
+          'cr': config['GL'] ?? 'US',
+        },
+      );
+      success = await _sendTrackingPing(uri: fallbackUri);
+    }
+
+    // If song played to near completion (or user skipped after listening), remove session
+    if (actualListened >= effectiveDuration - 2) {
+      _playbackSessions.remove(videoId);
+    }
+
+    return success;
+  }
+
+  // Convenience helper to add a song to the user's YouTube Music listening history.
+  // Mirrors `add_history_item` from ytmusicapi.
+  Future<bool> addHistoryItem(String videoId, {int duration = 180}) async {
+    return reportPlayback(
+      videoId: videoId,
+      songDuration: duration,
+      listenedSeconds: duration,
+    );
   }
 
   /// Retrieves search suggestions for a given query.
