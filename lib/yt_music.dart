@@ -544,6 +544,22 @@ class YTMusic {
 
     // 3. Fallback direct watchtime ping if playbackTracking URLs weren't available
     if (!success) {
+      final fallbackPlaybackUri =
+          Uri.parse('https://s.youtube.com/api/stats/playback').replace(
+        queryParameters: {
+          'ns': 'yt',
+          'el': 'detailpage',
+          'cpn': session.cpn,
+          'docid': videoId,
+          'ver': '2',
+          'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
+          'cver': (config['INNERTUBE_CLIENT_VERSION']?.isNotEmpty == true)
+              ? config['INNERTUBE_CLIENT_VERSION']!
+              : '1.20241104.01.00',
+        },
+      );
+      await _sendTrackingPing(uri: fallbackPlaybackUri);
+
       final fallbackUri =
           Uri.parse('https://s.youtube.com/api/stats/watchtime').replace(
         queryParameters: {
