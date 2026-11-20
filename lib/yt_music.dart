@@ -410,12 +410,15 @@ class YTMusic {
       if (uri != null) {
         targetUri = uri;
       } else if (baseUrl != null) {
-        final parsed = Uri.parse(baseUrl);
-        final mergedParams = Map<String, String>.from(parsed.queryParameters);
-        if (queryParams != null) {
-          mergedParams.addAll(queryParams);
+        var urlStr = baseUrl;
+        if (queryParams != null && queryParams.isNotEmpty) {
+          final queryStr = queryParams.entries
+              .map((e) =>
+                  '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
+              .join('&');
+          urlStr += (urlStr.contains('?') ? '&' : '?') + queryStr;
         }
-        targetUri = parsed.replace(queryParameters: mergedParams);
+        targetUri = Uri.parse(urlStr);
       } else {
         return false;
       }
@@ -428,16 +431,13 @@ class YTMusic {
               ? _cookieString!
               : cookieString;
 
-      const origin = 'https://music.youtube.com';
-      final authHeader = _generateSapisidHash(origin);
-
+      // Note: Do NOT send Authorization or Origin to s.youtube.com.
+      // s.youtube.com is an image beacon/tracking host authenticated purely by cookies.
+      // Sending SAPISIDHASH or cross-origin headers causes CORS/credential rejection.
       final headers = <String, String>{
         ..._baseHeaders,
         if (effectiveCookies.isNotEmpty) 'Cookie': effectiveCookies,
-        if (authHeader != null) 'Authorization': authHeader,
-        if (authHeader != null) 'X-Goog-AuthUser': '0',
         'Referer': 'https://music.youtube.com/',
-        'Origin': origin,
       };
 
       final res = await _client.get(targetUri, headers: headers);
@@ -519,17 +519,18 @@ class YTMusic {
 
       // 1. Initial playback start ping (registers play session on YouTube)
       if (playbackUrl != null && playbackUrl.isNotEmpty) {
-        await _sendTrackingPing(
+        final pbSuccess = await _sendTrackingPing(
           baseUrl: playbackUrl,
           queryParams: {'cpn': session.cpn},
         );
+        if (pbSuccess) success = true;
       }
     }
 
     // 2. Watchtime ping (registers watched seconds & marks song in Watch History)
     var success = false;
     if (session.watchtimeUrl != null && session.watchtimeUrl!.isNotEmpty) {
-      success = await _sendTrackingPing(
+      final wtSuccess = await _sendTrackingPing(
         baseUrl: session.watchtimeUrl!,
         queryParams: {
           'cpn': session.cpn,
@@ -540,10 +541,11 @@ class YTMusic {
           'state': 'playing',
         },
       );
+      if (wtSuccess) success = true;
     }
 
     // 3. Fallback direct watchtime ping if playbackTracking URLs weren't available
-    if (!success) {
+    if (!success && session.playbackUrl == null && session.watchtimeUrl == null) {
       final fallbackPlaybackUri =
           Uri.parse('https://s.youtube.com/api/stats/playback').replace(
         queryParameters: {
@@ -601,6 +603,23 @@ class YTMusic {
       songDuration: duration,
       listenedSeconds: duration,
     );
+  }
+
+  /// Retrieves the user's authentic playback history from YouTube Music (`FEmusic_history`).
+  Future<List<SongDetailed>> getHistory() async {
+    if (!_isAuthenticated) return [];
+    try {
+      final data = await constructRequest("browse", body: {"browseId": "FEmusic_history"});
+      if (data == null) return [];
+
+      final results = traverseList(data, ["musicResponsiveListItemRenderer"]);
+      return results
+          .map(SongParser.parseSearchResult)
+          .where((s) => s.videoId.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   /// Retrieves search suggestions for a given query.
@@ -1971,8 +1990,14 @@ class YTMusic {
             final eTitle = e.title.toLowerCase().trim().isNotEmpty
                 ? e.title.toLowerCase().trim()
                 : e.stableTitle;
+            final isSingleInstanceShelf =
+                section.stableTitle == 'quick_picks' ||
+                    section.stableTitle == 'listen_again' ||
+                    section.stableTitle == 'trending' ||
+                    section.stableTitle == 'new_releases';
             return eTitle == cleanTitle ||
-                (e.stableTitle.isNotEmpty &&
+                (isSingleInstanceShelf &&
+                    e.stableTitle.isNotEmpty &&
                     e.stableTitle == section.stableTitle);
           });
 
