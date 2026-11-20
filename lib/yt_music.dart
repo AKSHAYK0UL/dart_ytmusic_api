@@ -485,6 +485,7 @@ class YTMusic {
 
     // Retrieve or create playback session
     _PlaybackSession? session = _playbackSessions[videoId];
+    var success = false;
 
     if (session == null) {
       final sessionCpn = cpn ?? _generateCpn();
@@ -528,7 +529,6 @@ class YTMusic {
     }
 
     // 2. Watchtime ping (registers watched seconds & marks song in Watch History)
-    var success = false;
     if (session.watchtimeUrl != null && session.watchtimeUrl!.isNotEmpty) {
       final wtSuccess = await _sendTrackingPing(
         baseUrl: session.watchtimeUrl!,
