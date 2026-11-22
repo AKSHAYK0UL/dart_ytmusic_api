@@ -20,12 +20,14 @@ class _PlaybackSession {
   final String cpn;
   final String? playbackUrl;
   final String? watchtimeUrl;
+  final String? atrUrl;
   final DateTime createdAt;
 
   _PlaybackSession({
     required this.cpn,
     this.playbackUrl,
     this.watchtimeUrl,
+    this.atrUrl,
     required this.createdAt,
   });
 }
@@ -48,6 +50,9 @@ class YTMusic {
       'HL': 'en',
       if (apiKey != null && apiKey.isNotEmpty) 'DATA_API_KEY': apiKey,
     };
+    if (apiKey != null && apiKey.isNotEmpty) {
+      config['INNERTUBE_API_KEY'] = apiKey;
+    }
     _client = http.Client();
     _baseHeaders = {
       "User-Agent": userAgent ??
@@ -216,6 +221,7 @@ class YTMusic {
       final headers = {..._baseHeaders};
       if (effectiveCookies.isNotEmpty) {
         headers['Cookie'] = effectiveCookies;
+        headers['cookie'] = effectiveCookies;
       }
       final response = await _client.get(uri, headers: headers);
 
@@ -296,9 +302,8 @@ class YTMusic {
 
     final headers = <String, String>{
       ..._baseHeaders,
-      "Origin": origin,
-      "X-Origin": origin,
-      "Referer": "https://music.youtube.com/",
+      "origin": origin,
+      "x-origin": origin,
       if (authHeader != null) "Authorization": authHeader,
       if (authHeader != null) "X-Goog-AuthUser": "0",
       if (authHeader == null && config['VISITOR_DATA']?.isNotEmpty == true)
@@ -316,6 +321,7 @@ class YTMusic {
 
     if (effectiveCookies.isNotEmpty) {
       headers['Cookie'] = effectiveCookies;
+      headers['cookie'] = effectiveCookies;
     }
 
     final requestBody = {
@@ -343,7 +349,20 @@ class YTMusic {
           "utcOffsetMinutes": -DateTime.now().timeZoneOffset.inMinutes,
         },
         "request": {
-          "internalExperimentFlags": [],
+          "internalExperimentFlags": [
+            {
+              "key": "force_music_enable_outertube_tastebuilder_browse",
+              "value": "true",
+            },
+            {
+              "key": "force_music_enable_outertube_playlist_detail_browse",
+              "value": "true",
+            },
+            {
+              "key": "force_music_enable_outertube_search_suggestions",
+              "value": "true",
+            },
+          ],
           "sessionIndex": {},
         },
         "user": {
@@ -400,6 +419,34 @@ class YTMusic {
     return List.generate(16, (_) => chars[random.nextInt(chars.length)]).join();
   }
 
+  /// Fetches player metadata and playback tracking from YouTube Music's player API
+  /// authenticated with the user's cookies and web SAPISIDHASH.
+  /// Including signatureTimestamp ensures the player status is OK and authentic
+  /// WEB_REMIX tracking URLs (plid, vm tokens) tied to the user's account are returned.
+  Future<Map<String, dynamic>?> _fetchPlayer(String videoId) async {
+    try {
+      final days =
+          DateTime.now().toUtc().difference(DateTime.utc(1970, 1, 1)).inDays;
+      final data = await constructRequest(
+        'player',
+        body: {
+          'videoId': videoId,
+          'playbackContext': {
+            'contentPlaybackContext': {
+              'signatureTimestamp': days - 1,
+            },
+          },
+        },
+      );
+      if (data is Map<String, dynamic>) {
+        return data;
+      }
+    } catch (e) {
+      print('[YTTracking] ⚠️ Error in _fetchPlayer for $videoId: $e');
+    }
+    return null;
+  }
+
   Future<bool> _sendTrackingPing({
     String? baseUrl,
     Map<String, String>? queryParams,
@@ -411,14 +458,44 @@ class YTMusic {
         targetUri = uri;
       } else if (baseUrl != null) {
         var urlStr = baseUrl;
-        if (queryParams != null && queryParams.isNotEmpty) {
-          final queryStr = queryParams.entries
-              .map((e) =>
-                  '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
-              .join('&');
-          urlStr += (urlStr.contains('?') ? '&' : '?') + queryStr;
+        final cpnVal = queryParams?['cpn'] ?? '';
+        final cmtVal = queryParams?['cmt'] ?? '0';
+        final stateVal = queryParams?['state'] ?? 'playing';
+        final rtVal = queryParams?['rt'] ?? cmtVal;
+
+        // Cleanly substitute YouTube VSS telemetry macro placeholders
+        urlStr = urlStr
+            .replaceAll('%5BVSS_LACT%5D', '1000')
+            .replaceAll('[VSS_LACT]', '1000')
+            .replaceAll('%5BVSS_RT%5D', rtVal)
+            .replaceAll('[VSS_RT]', rtVal)
+            .replaceAll('%5BVSS_STATE%5D', stateVal)
+            .replaceAll('[VSS_STATE]', stateVal)
+            .replaceAll('%5BVSS_VIS%5D', '0')
+            .replaceAll('[VSS_VIS]', '0')
+            .replaceAll('%5BVSS_CPN%5D', cpnVal)
+            .replaceAll('[VSS_CPN]', cpnVal)
+            .replaceAll('%5BVSS_CMT%5D', cmtVal)
+            .replaceAll('[VSS_CMT]', cmtVal)
+            .replaceAll('%5BVSS_CONN%5D', '3')
+            .replaceAll('[VSS_CONN]', '3');
+
+        // Parse and merge query parameters cleanly without duplicate keys
+        final existingUri = Uri.parse(urlStr);
+        final mergedQuery =
+            Map<String, String>.from(existingUri.queryParameters);
+        if (queryParams != null) {
+          mergedQuery.addAll(queryParams);
         }
-        targetUri = Uri.parse(urlStr);
+
+        // Ensure essential client telemetry fields are present matching WEB_REMIX
+        mergedQuery.putIfAbsent(
+            'c', () => config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX');
+        mergedQuery.putIfAbsent('cver',
+            () => config['INNERTUBE_CLIENT_VERSION'] ?? '1.20241104.01.00');
+        mergedQuery.putIfAbsent('ver', () => '2');
+
+        targetUri = existingUri.replace(queryParameters: mergedQuery);
       } else {
         return false;
       }
@@ -431,20 +508,27 @@ class YTMusic {
               ? _cookieString!
               : cookieString;
 
-      // Note: Do NOT send Authorization or Origin to s.youtube.com.
-      // s.youtube.com is an image beacon/tracking host authenticated purely by cookies.
-      // Sending SAPISIDHASH or cross-origin headers causes CORS/credential rejection.
+      const origin = 'https://music.youtube.com';
+      final authHeader = _generateSapisidHash(origin);
+
+      // Web VSS telemetry headers:
+      // Uses browser User-Agent, music.youtube.com origin/referer, and SAPISIDHASH
       final headers = <String, String>{
         ..._baseHeaders,
+        'Origin': origin,
+        'Referer': '$origin/',
         if (effectiveCookies.isNotEmpty) 'Cookie': effectiveCookies,
-        'Referer': 'https://music.youtube.com/',
+        if (authHeader != null) 'Authorization': authHeader,
+        if (authHeader != null) 'X-Goog-AuthUser': '0',
       };
 
       final res = await _client.get(targetUri, headers: headers);
+      final isSuccess = res.statusCode >= 200 && res.statusCode < 400;
       print(
-          'reportPlayback tracking ping: uri=$targetUri, status=${res.statusCode}');
-      return res.statusCode >= 200 && res.statusCode < 400;
-    } catch (_) {
+          '[YTTracking] 🌐 Ping -> ${targetUri.path} | HTTP ${res.statusCode} | Success: $isSuccess');
+      return isSuccess;
+    } catch (e) {
+      print('[YTTracking] ⚠️ Ping failed: $e');
       return false;
     }
   }
@@ -452,7 +536,7 @@ class YTMusic {
   // Reports a song playback to YouTube Music's servers, which updates the
   // account's watch history and drives personalised recommendations in [getHome].
   //
-  // Call this when a song begins playing (e.g. after ~10 seconds of playback)
+  // Call this when a song begins playing (e.g. after ~5 seconds of playback)
   // and again when the song finishes or is skipped.
   //
   // [videoId]         — the song's YouTube videoId (e.g. "dQw4w9WgXcQ")
@@ -470,12 +554,19 @@ class YTMusic {
     int? listenedSeconds,
     String? cpn,
   }) async {
-    if (!_isAuthenticated) return false;
+    if (!_isAuthenticated) {
+      print(
+          '[YTTracking] ⚠️ reportPlayback skipped: YTMusic is not authenticated (no cookies loaded).');
+      return false;
+    }
     if (videoId.isEmpty) return false;
 
     final effectiveDuration = songDuration > 0 ? songDuration : 180;
     final actualListened =
         (listenedSeconds ?? effectiveDuration).clamp(1, effectiveDuration);
+
+    print(
+        '[YTTracking] 📡 reportPlayback: videoId=$videoId (listened: ${actualListened}s / ${effectiveDuration}s)');
 
     // Prune stale sessions older than 2 hours
     final now = DateTime.now();
@@ -485,67 +576,104 @@ class YTMusic {
 
     // Retrieve or create playback session
     _PlaybackSession? session = _playbackSessions[videoId];
-    var success = false;
 
     if (session == null) {
       final sessionCpn = cpn ?? _generateCpn();
       String? playbackUrl;
       String? watchtimeUrl;
+      String? atrUrl;
 
-      try {
-        final playerData = await constructRequest("player", body: {
-          "videoId": videoId,
-          "contentCheckOk": true,
-          "racyCheckOk": true,
-        });
+      final playerData = await _fetchPlayer(videoId);
 
-        if (playerData is Map) {
-          final tracking = playerData['playbackTracking'];
-          if (tracking is Map) {
-            playbackUrl =
-                tracking['videostatsPlaybackUrl']?['baseUrl']?.toString();
-            watchtimeUrl =
-                tracking['videostatsWatchtimeUrl']?['baseUrl']?.toString();
-          }
+      if (playerData != null) {
+        final tracking = playerData['playbackTracking'];
+        if (tracking is Map) {
+          playbackUrl =
+              tracking['videostatsPlaybackUrl']?['baseUrl']?.toString();
+          watchtimeUrl =
+              tracking['videostatsWatchtimeUrl']?['baseUrl']?.toString();
+          atrUrl = tracking['atrUrl']?['baseUrl']?.toString();
         }
-      } catch (_) {}
+      }
 
       session = _PlaybackSession(
         cpn: sessionCpn,
         playbackUrl: playbackUrl,
         watchtimeUrl: watchtimeUrl,
+        atrUrl: atrUrl,
         createdAt: now,
       );
       _playbackSessions[videoId] = session;
 
+      final clientName = config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX';
+      final clientVer =
+          config['INNERTUBE_CLIENT_VERSION'] ?? '1.20241104.01.00';
+
+      print(
+          '[YTTracking] 🔑 Created playback session for $videoId (cpn: $sessionCpn, hasPlaybackUrl: ${playbackUrl != null}, hasAtrUrl: ${atrUrl != null}, hasWatchtimeUrl: ${watchtimeUrl != null})');
+
       // 1. Initial playback start ping (registers play session on YouTube)
       if (playbackUrl != null && playbackUrl.isNotEmpty) {
-        final pbSuccess = await _sendTrackingPing(
+        print(
+            '[YTTracking] ▶️ Sending initial playback start ping (playbackUrl)...');
+        await _sendTrackingPing(
           baseUrl: playbackUrl,
-          queryParams: {'cpn': session.cpn},
+          queryParams: {
+            'cpn': session.cpn,
+            'c': clientName,
+            'cver': clientVer,
+            'ver': '2',
+          },
         );
-        if (pbSuccess) success = true;
+      }
+      // 2. Active playback attribution ping (ATR)
+      if (atrUrl != null && atrUrl.isNotEmpty) {
+        print(
+            '[YTTracking] 🏷️ Sending active tracking record ping (atrUrl)...');
+        await _sendTrackingPing(
+          baseUrl: atrUrl,
+          queryParams: {
+            'cpn': session.cpn,
+            'c': clientName,
+            'cver': clientVer,
+            'ver': '2',
+          },
+        );
       }
     }
 
-    // 2. Watchtime ping (registers watched seconds & marks song in Watch History)
+    // 3. Watchtime ping (registers watched seconds & marks song in Watch History)
+    var success = false;
+    final isComplete = actualListened >= effectiveDuration - 5;
+    final clientName = config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX';
+    final clientVer = config['INNERTUBE_CLIENT_VERSION'] ?? '1.20241104.01.00';
+
     if (session.watchtimeUrl != null && session.watchtimeUrl!.isNotEmpty) {
       final wtSuccess = await _sendTrackingPing(
         baseUrl: session.watchtimeUrl!,
         queryParams: {
           'cpn': session.cpn,
-          'cmt': actualListened.toString(),
-          'len': effectiveDuration.toString(),
-          'st': '0',
-          'et': actualListened.toString(),
+          'cmt': actualListened.toDouble().toStringAsFixed(3),
+          'len': effectiveDuration.toDouble().toStringAsFixed(3),
+          'st': '0.000',
+          'et': actualListened.toDouble().toStringAsFixed(3),
           'state': 'playing',
+          'lact': '1000',
+          'rt': actualListened.toString(),
+          'vis': '0',
+          'c': clientName,
+          'cver': clientVer,
+          'ver': '2',
+          if (isComplete) 'final': '1',
         },
       );
       if (wtSuccess) success = true;
     }
 
-    // 3. Fallback direct watchtime ping if playbackTracking URLs weren't available
-    if (!success && session.playbackUrl == null && session.watchtimeUrl == null) {
+    // 4. Fallback direct watchtime ping if playbackTracking URLs weren't available
+    if (!success &&
+        session.playbackUrl == null &&
+        session.watchtimeUrl == null) {
       final fallbackPlaybackUri =
           Uri.parse('https://s.youtube.com/api/stats/playback').replace(
         queryParameters: {
@@ -554,10 +682,8 @@ class YTMusic {
           'cpn': session.cpn,
           'docid': videoId,
           'ver': '2',
-          'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
-          'cver': (config['INNERTUBE_CLIENT_VERSION']?.isNotEmpty == true)
-              ? config['INNERTUBE_CLIENT_VERSION']!
-              : '1.20241104.01.00',
+          'c': clientName,
+          'cver': clientVer,
         },
       );
       await _sendTrackingPing(uri: fallbackPlaybackUri);
@@ -570,28 +696,43 @@ class YTMusic {
           'cpn': session.cpn,
           'docid': videoId,
           'ver': '2',
-          'cmt': actualListened.toString(),
-          'len': effectiveDuration.toString(),
-          'st': '0',
-          'et': actualListened.toString(),
+          'cmt': actualListened.toDouble().toStringAsFixed(3),
+          'len': effectiveDuration.toDouble().toStringAsFixed(3),
+          'st': '0.000',
+          'et': actualListened.toDouble().toStringAsFixed(3),
           'state': 'playing',
-          'cl': config['PAGE_CL'] ?? '',
-          'c': config['INNERTUBE_CLIENT_NAME'] ?? 'WEB_REMIX',
-          'cver': (config['INNERTUBE_CLIENT_VERSION']?.isNotEmpty == true)
-              ? config['INNERTUBE_CLIENT_VERSION']!
-              : '1.20241104.01.00',
-          'hl': config['HL'] ?? 'en',
-          'cr': config['GL'] ?? 'US',
+          'lact': '1000',
+          'rt': actualListened.toString(),
+          'vis': '0',
+          'c': clientName,
+          'cver': clientVer,
+          if (isComplete) 'final': '1',
         },
       );
       success = await _sendTrackingPing(uri: fallbackUri);
     }
 
     // If song played to near completion (or user skipped after listening), remove session
-    if (actualListened >= effectiveDuration - 2) {
+    if (isComplete) {
       _playbackSessions.remove(videoId);
+
+      // Verify whether the song was registered in the user's authentic history
+      unawaited(
+        getHistory().then((history) {
+          final found = history.any((s) => s.videoId == videoId);
+          if (found) {
+            print(
+                '[YTTracking] 🎉 Verified: "$videoId" is recorded in YouTube Music Watch History!');
+          } else {
+            print(
+                '[YTTracking] ℹ️ History sync check: "$videoId" was sent with final=1; YouTube history typically indexes within 1-2 minutes.');
+          }
+        }).catchError((_) {}),
+      );
     }
 
+    print(
+        '[YTTracking] ⏱️ Watchtime report for $videoId result: success=$success');
     return success;
   }
 
@@ -609,7 +750,8 @@ class YTMusic {
   Future<List<SongDetailed>> getHistory() async {
     if (!_isAuthenticated) return [];
     try {
-      final data = await constructRequest("browse", body: {"browseId": "FEmusic_history"});
+      final data = await constructRequest("browse",
+          body: {"browseId": "FEmusic_history"});
       if (data == null) return [];
 
       final results = traverseList(data, ["musicResponsiveListItemRenderer"]);
@@ -727,7 +869,10 @@ class YTMusic {
       throw Exception("Invalid videoId");
     }
 
-    final data = await constructRequest("player", body: {"videoId": videoId});
+    final data = await _fetchPlayer(videoId);
+    if (data == null) {
+      throw Exception("Failed to fetch player data for videoId $videoId");
+    }
 
     final song = SongParser.parse(data);
     if (song.videoId != videoId) {
@@ -815,7 +960,10 @@ class YTMusic {
       throw Exception("Invalid videoId");
     }
 
-    final data = await constructRequest("player", body: {"videoId": videoId});
+    final data = await _fetchPlayer(videoId);
+    if (data == null) {
+      throw Exception("Failed to fetch player data for videoId $videoId");
+    }
 
     final video = VideoParser.parse(data);
     if (video.videoId != videoId) {
@@ -1692,17 +1840,6 @@ class YTMusic {
               sections.addAll(direct);
             }
           }
-          if (sections.isEmpty) {
-            try {
-              final tab = homeResponse?['contents']
-                      ?['singleColumnBrowseResultsRenderer']?['tabs']?[0]
-                  ?['tabRenderer'];
-              final c = tab?['content']?['sectionListRenderer']?['contents'];
-              if (c is List) {
-                sections.addAll(c);
-              }
-            } catch (_) {}
-          }
         }
 
         // Follow continuation pages of feMusicHome to load all personalized shelves
@@ -2014,6 +2151,8 @@ class YTMusic {
         }
       }
 
+      print(
+          '[YTMusic Home] 🏠 Returned ${result.length} shelves (auth: $_isAuthenticated): ${result.map((s) => s.title).take(8).toList()}');
       return result;
     } finally {
       if (country != null) {
