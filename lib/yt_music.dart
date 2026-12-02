@@ -447,6 +447,93 @@ class YTMusic {
     return null;
   }
 
+  //Fill durations omitted from list renderers using the player response.
+  // Limit concurrency so large home shelves do not overwhelm the endpoint.
+  Future<List<SongDetailed>> _hydrateSongDurations(
+      List<SongDetailed> songs) async {
+    final results = List<SongDetailed>.of(songs);
+    final missing = <int>[];
+    for (var i = 0; i < results.length; i++) {
+      if (results[i].duration == null &&
+          RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(results[i].videoId)) {
+        missing.add(i);
+      }
+    }
+    for (var start = 0; start < missing.length; start += 5) {
+      final batch = missing.skip(start).take(5).toList();
+      final responses = await Future.wait(batch.map((index) async {
+        final data = await _fetchPlayer(results[index].videoId);
+        return traverseString(data, ['videoDetails', 'lengthSeconds']);
+      }));
+      for (var i = 0; i < batch.length; i++) {
+        final duration = int.tryParse(responses[i] ?? '');
+        if (duration == null || duration <= 0) continue;
+        final song = results[batch[i]];
+        results[batch[i]] = SongDetailed(
+          type: song.type,
+          videoId: song.videoId,
+          name: song.name,
+          artist: song.artist,
+          album: song.album,
+          duration: duration,
+          thumbnails: song.thumbnails,
+        );
+      }
+    }
+    return results;
+  }
+
+  Future<List<VideoDetailed>> _hydrateVideoDurations(
+      List<VideoDetailed> videos) async {
+    final results = List<VideoDetailed>.of(videos);
+    final missing = <int>[];
+    for (var i = 0; i < results.length; i++) {
+      if (results[i].duration == null &&
+          RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(results[i].videoId)) {
+        missing.add(i);
+      }
+    }
+    for (var start = 0; start < missing.length; start += 5) {
+      final batch = missing.skip(start).take(5).toList();
+      final responses = await Future.wait(batch.map((index) async {
+        final data = await _fetchPlayer(results[index].videoId);
+        return traverseString(data, ['videoDetails', 'lengthSeconds']);
+      }));
+      for (var i = 0; i < batch.length; i++) {
+        final duration = int.tryParse(responses[i] ?? '');
+        if (duration == null || duration <= 0) continue;
+        final video = results[batch[i]];
+        results[batch[i]] = VideoDetailed(
+          type: video.type,
+          videoId: video.videoId,
+          name: video.name,
+          artist: video.artist,
+          duration: duration,
+          thumbnails: video.thumbnails,
+        );
+      }
+    }
+    return results;
+  }
+
+  Future<void> _hydrateHomeSectionDurations(List<HomeSection> sections) async {
+    for (final section in sections) {
+      final songs = section.contents.whereType<SongDetailed>().toList();
+      final videos = section.contents.whereType<VideoDetailed>().toList();
+      final hydratedSongs = await _hydrateSongDurations(songs);
+      final hydratedVideos = await _hydrateVideoDurations(videos);
+      var songIndex = 0;
+      var videoIndex = 0;
+      for (var i = 0; i < section.contents.length; i++) {
+        if (section.contents[i] is SongDetailed) {
+          section.contents[i] = hydratedSongs[songIndex++];
+        } else if (section.contents[i] is VideoDetailed) {
+          section.contents[i] = hydratedVideos[videoIndex++];
+        }
+      }
+    }
+  }
+
   Future<bool> _sendTrackingPing({
     String? baseUrl,
     Map<String, String>? queryParams,
@@ -779,11 +866,32 @@ class YTMusic {
       body: {"query": query, "params": null},
     );
 
-    return traverseList(searchData, ["musicResponsiveListItemRenderer"])
+    final results = traverseList(searchData, ["musicResponsiveListItemRenderer"])
         .map(SearchParser.parse)
         .where((e) => e != null)
         .cast<SearchResult>()
         .toList();
+    final songs = results
+        .whereType<SongDetailedSearchResult>()
+        .map((result) => result.songDetailed)
+        .toList();
+    final videos = results
+        .whereType<VideoDetailedSearchResult>()
+        .map((result) => result.videoDetailed)
+        .toList();
+    final hydratedSongs = await _hydrateSongDurations(songs);
+    final hydratedVideos = await _hydrateVideoDurations(videos);
+    var songIndex = 0;
+    var videoIndex = 0;
+    return results.map((result) {
+      if (result is SongDetailedSearchResult) {
+        return SongDetailedSearchResult(songDetailed: hydratedSongs[songIndex++]);
+      }
+      if (result is VideoDetailedSearchResult) {
+        return VideoDetailedSearchResult(videoDetailed: hydratedVideos[videoIndex++]);
+      }
+      return result;
+    }).toList();
   }
 
   /// Performs a search specifically for songs with the given query and returns a list of song details.
@@ -800,7 +908,7 @@ class YTMusic {
         traverseList(searchData, ["musicResponsiveListItemRenderer"]);
     final mappedResults = results.map(SongParser.parseSearchResult).toList();
 
-    return mappedResults;
+    return _hydrateSongDurations(mappedResults);
   }
 
   /// Performs a search specifically for videos with the given query and returns a list of video details.
@@ -813,9 +921,10 @@ class YTMusic {
       },
     );
 
-    return traverseList(searchData, ["musicResponsiveListItemRenderer"])
+    final videos = traverseList(searchData, ["musicResponsiveListItemRenderer"])
         .map(VideoParser.parseSearchResult)
         .toList();
+    return _hydrateVideoDurations(videos);
   }
 
   /// Performs a search specifically for artists with the given query and returns a list of artist details.
@@ -1028,7 +1137,12 @@ class YTMusic {
   Future<ArtistFull> getArtist(String artistId) async {
     final data = await constructRequest("browse", body: {"browseId": artistId});
 
-    return ArtistParser.parse(data, artistId);
+    final artist = ArtistParser.parse(data, artistId);
+    artist.topSongs
+        .setAll(0, await _hydrateSongDurations(artist.topSongs));
+    artist.topVideos
+        .setAll(0, await _hydrateVideoDurations(artist.topVideos));
+    return artist;
   }
 
   /// Retrieves a list of songs by a specific artist given the artist's ID.
@@ -1058,7 +1172,7 @@ class YTMusic {
       moreSongsData = {};
     }
 
-    return [
+    final songs = [
       ...traverseList(songsData, ["musicResponsiveListItemRenderer"]),
       ...traverseList(moreSongsData, ["musicResponsiveListItemRenderer"]),
     ]
@@ -1071,6 +1185,7 @@ class YTMusic {
               ),
             ))
         .toList();
+    return _hydrateSongDurations(songs);
   }
 
   /// Retrieves a list of albums by a specific artist given the artist's ID.
@@ -1728,7 +1843,7 @@ class YTMusic {
       }
     }
 
-    return sections
+    final parsedSections = sections
         .map((item) {
           try {
             return Parser.parseHomeSection(item);
@@ -1739,6 +1854,8 @@ class YTMusic {
         .whereType<HomeSection>()
         .where((section) => section.contents.isNotEmpty)
         .toList();
+    await _hydrateHomeSectionDurations(parsedSections);
+    return parsedSections;
   }
 
   //  Returns the YT Music home page as a list of [HomeSection] objects,
@@ -2153,6 +2270,7 @@ class YTMusic {
 
       print(
           '[YTMusic Home] 🏠 Returned ${result.length} shelves (auth: $_isAuthenticated): ${result.map((s) => s.title).take(8).toList()}');
+      await _hydrateHomeSectionDurations(result);
       return result;
     } finally {
       if (country != null) {

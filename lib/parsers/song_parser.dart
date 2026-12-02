@@ -196,6 +196,11 @@ class SongParser {
       }
     }
 
+    // YouTube Music has moved the duration between flex/fixed columns and
+    // accessibility/overlay metadata over time. Search the full renderer as a
+    // fallback so search, artist, and home list renderers share the same logic.
+    durationText ??= Parser.extractDurationText(renderer);
+
     // Fallback: If artistName is still empty, try deep search
     if (artistName.isEmpty) {
       final columns = traverseList(renderer, ["flexColumns", "runs"]);
@@ -290,7 +295,8 @@ class SongParser {
               albumId: traverseString(album, ["browseId"]) ?? '',
             )
           : null,
-      duration: Parser.parseDuration(cleanedDuration),
+      duration: Parser.parseDuration(cleanedDuration) ??
+          Parser.parseDuration(Parser.extractDurationText(item)),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -305,6 +311,7 @@ class SongParser {
 
     final title = columns.firstWhere(isTitle, orElse: () => null);
     final album = columns.firstWhere(isAlbum, orElse: () => null);
+    final duration = columns.firstWhere(isDuration, orElse: () => null);
 
     return SongDetailed(
       type: "SONG",
@@ -317,7 +324,8 @@ class SongParser {
               albumId: traverseString(album, ["browseId"]) ?? '',
             )
           : null,
-      duration: null,
+      duration: Parser.parseDuration(duration?['text']?.toString()) ??
+          Parser.parseDuration(Parser.extractDurationText(item)),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),

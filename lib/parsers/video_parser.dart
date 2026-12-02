@@ -43,7 +43,8 @@ class VideoParser {
         artistId: traverseString(artist, ["browseId"]),
         name: traverseString(artist, ["text"]) ?? '',
       ),
-      duration: Parser.parseDuration(duration?['text']),
+      duration: Parser.parseDuration(duration?['text']?.toString()) ??
+          Parser.parseDuration(Parser.extractDurationText(item)),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -52,12 +53,20 @@ class VideoParser {
 
   static VideoDetailed parseArtistTopVideo(
       dynamic item, ArtistBasic artistBasic) {
+    final videoId = traverseString(item, ["videoId"]) ??
+        traverseString(item, ["watchEndpoint", "videoId"]) ??
+        traverseString(
+            item, ["playNavigationEndpoint", "watchEndpoint", "videoId"]) ??
+        '';
+    final name = traverseString(item, ["title", "runs", "text"]) ??
+        traverseString(item, ["runs", "text"]) ??
+        '';
     return VideoDetailed(
       type: "VIDEO",
-      videoId: traverseString(item, ["videoId"]) ?? '',
-      name: traverseString(item, ["runs", "text"]) ?? '',
+      videoId: videoId,
+      name: name,
       artist: artistBasic,
-      duration: null,
+      duration: Parser.parseDuration(Parser.extractDurationText(item)),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),

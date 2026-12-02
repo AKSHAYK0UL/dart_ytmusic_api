@@ -23,6 +23,53 @@ class Parser {
     return null;
   }
 
+  // Finds a duration in renderer fields that vary across YouTube Music
+  // response types (fixed columns, overlays, accessibility labels, etc.).
+  static String? extractDurationText(dynamic value) {
+    if (value is String && parseDuration(value) != null) return value;
+    if (value is Map) {
+      for (final entry in value.entries) {
+        final key = entry.key.toString().toLowerCase();
+        if (key.contains('duration') || key.contains('length')) {
+          final candidate = entry.value;
+          if (candidate is String && parseDuration(candidate) != null) {
+            return candidate;
+          }
+          if (candidate is num && candidate > 0) {
+            final seconds = (key.contains('millis')
+                    ? candidate / 1000
+                    : candidate)
+                .round();
+            final hours = seconds ~/ 3600;
+            final minutes = (seconds % 3600) ~/ 60;
+            final remainder = seconds % 60;
+            return hours > 0
+                ? '$hours:${minutes.toString().padLeft(2, '0')}:${remainder.toString().padLeft(2, '0')}'
+                : '$minutes:${remainder.toString().padLeft(2, '0')}';
+          }
+          if (candidate is Map) {
+            final runs = candidate['runs'];
+            final text = candidate['simpleText']?.toString() ??
+                (runs is List && runs.isNotEmpty && runs.first is Map
+                    ? runs.first['text']?.toString()
+                    : null);
+            if (parseDuration(text) != null) return text;
+          }
+        }
+      }
+      for (final child in value.values) {
+        final found = extractDurationText(child);
+        if (found != null) return found;
+      }
+    } else if (value is List) {
+      for (final child in value) {
+        final found = extractDurationText(child);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
   static double parseNumber(String string) {
     if (string.endsWith("K") ||
         string.endsWith("M") ||
@@ -430,7 +477,7 @@ class Parser {
                   '',
             )
           : null,
-      duration: null, // not available in home page cards
+      duration: Parser.parseDuration(Parser.extractDurationText(data)),
       thumbnails: _extractTwoRowThumbnails(data),
     );
   }
