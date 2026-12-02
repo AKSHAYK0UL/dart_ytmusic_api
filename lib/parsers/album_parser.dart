@@ -1,6 +1,7 @@
 import 'package:dart_ytmusic_api/parsers/song_parser.dart';
 import 'package:dart_ytmusic_api/types.dart';
 import 'package:dart_ytmusic_api/utils/filters.dart';
+import 'package:dart_ytmusic_api/utils/item_metadata.dart';
 import 'package:dart_ytmusic_api/utils/traverse.dart';
 
 class AlbumParser {
@@ -166,6 +167,8 @@ class AlbumParser {
       playlistId: playlistId,
       artist: artistBasic,
       year: processYear(yearString),
+      date: ItemMetadata.date(data) ?? yearString,
+      views: ItemMetadata.views(data),
       thumbnails: thumbnails,
       songs: songs,
     );
@@ -191,6 +194,9 @@ class AlbumParser {
         artistId: traverseString(artist, ["browseId"]),
       ),
       year: processYear(columns.last?['text']),
+      date: ItemMetadata.date(item) ??
+          processYear(columns.last?['text']?.toString())?.toString(),
+      views: ItemMetadata.views(item),
       name: traverseString(title, ["text"]) ?? '',
       thumbnails: traverseList(item, ["thumbnails"])
           .whereType<Map>()
@@ -215,6 +221,10 @@ class AlbumParser {
       name: traverseString(item, ["title", "text"]) ?? '',
       artist: artistBasic,
       year: processYear(traverseList(item, ["subtitle", "text"]).last),
+      date: ItemMetadata.date(item) ??
+          processYear(traverseList(item, ["subtitle", "text"]).last)
+              ?.toString(),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .whereType<Map>()
           .map((thumb) => ThumbnailFull(
@@ -238,6 +248,10 @@ class AlbumParser {
       name: traverseString(item, ["title", "text"]) ?? '',
       artist: artistBasic,
       year: processYear(traverseList(item, ["subtitle", "text"]).last),
+      date: ItemMetadata.date(item) ??
+          processYear(traverseList(item, ["subtitle", "text"]).last)
+              ?.toString(),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .whereType<Map>()
           .map((thumb) => ThumbnailFull(
@@ -373,6 +387,8 @@ class AlbumParser {
         artistId: artistId,
       ),
       year: year,
+      date: ItemMetadata.date(item) ?? year?.toString(),
+      views: ItemMetadata.views(item),
       thumbnails: thumbnails,
     );
   }

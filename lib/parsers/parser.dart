@@ -2,6 +2,7 @@ import 'package:dart_ytmusic_api/parsers/album_parser.dart';
 import 'package:dart_ytmusic_api/parsers/playlist_parser.dart';
 import 'package:dart_ytmusic_api/parsers/song_parser.dart';
 import 'package:dart_ytmusic_api/types.dart';
+import 'package:dart_ytmusic_api/utils/item_metadata.dart';
 import 'package:dart_ytmusic_api/utils/traverse.dart';
 
 class Parser {
@@ -478,6 +479,8 @@ class Parser {
             )
           : null,
       duration: Parser.parseDuration(Parser.extractDurationText(data)),
+      date: ItemMetadata.date(data),
+      views: ItemMetadata.views(data),
       thumbnails: _extractTwoRowThumbnails(data),
     );
   }

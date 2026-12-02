@@ -1,5 +1,6 @@
 import 'package:dart_ytmusic_api/types.dart';
 import 'package:dart_ytmusic_api/utils/filters.dart';
+import 'package:dart_ytmusic_api/utils/item_metadata.dart';
 import 'package:dart_ytmusic_api/utils/traverse.dart';
 
 class PlaylistParser {
@@ -31,6 +32,8 @@ class PlaylistParser {
         }
         return 0;
       }(),
+      date: ItemMetadata.date(data),
+      views: ItemMetadata.views(data),
       thumbnails: traverseList(data, ["tabs", "thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -62,6 +65,8 @@ class PlaylistParser {
         name: traverseString(artist, ["text"]) ?? '',
         artistId: traverseString(artist, ["browseId"]),
       ),
+      date: ItemMetadata.date(item),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .whereType<Map>()
           .map((thumb) => ThumbnailFull(
@@ -81,6 +86,8 @@ class PlaylistParser {
           traverseString(item, ["navigationEndpoint", "browseId"]) ?? '',
       name: traverseString(item, ["runs", "text"]) ?? '',
       artist: artistBasic,
+      date: ItemMetadata.date(item),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .whereType<Map>()
           .map((thumb) => ThumbnailFull(
@@ -119,6 +126,8 @@ class PlaylistParser {
         name: traverseString(artist, ["text"]) ?? '',
         artistId: traverseString(artist, ["browseId"]),
       ),
+      date: ItemMetadata.date(item),
+      views: ItemMetadata.views(item),
       thumbnails: _extractTwoRowThumbnails(item),
     );
   }

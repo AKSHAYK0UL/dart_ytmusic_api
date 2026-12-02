@@ -135,6 +135,11 @@ final sections = await ytmusic.getHome();
 | `stableTitle` | `String` | Locale-independent slug for programmatic matching — e.g. `"top_picks"` |
 | `contents` | `List<dynamic>` | Items: `AlbumDetailed`, `PlaylistDetailed`, or `SongDetailed` |
 
+Song, video, playlist, and album result models expose nullable `date` and
+`views` metadata when YouTube includes it. `date` preserves the source text
+(for example, a release year or relative publish date); `views` is an integer
+count, with abbreviated counts such as `1.2M views` expanded to `1200000`.
+
 **Known `stableTitle` values**
 
 | `stableTitle` | Typical `title` |

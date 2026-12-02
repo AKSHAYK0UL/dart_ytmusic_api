@@ -1,6 +1,7 @@
 import 'package:dart_ytmusic_api/parsers/parser.dart';
 import 'package:dart_ytmusic_api/types.dart';
 import 'package:dart_ytmusic_api/utils/filters.dart';
+import 'package:dart_ytmusic_api/utils/item_metadata.dart';
 import 'package:dart_ytmusic_api/utils/traverse.dart';
 
 class SongParser {
@@ -15,6 +16,8 @@ class SongParser {
       ),
       duration: int.parse(
           traverseString(data, ["videoDetails", "lengthSeconds"]) ?? '0'),
+      date: ItemMetadata.date(data),
+      views: ItemMetadata.views(data),
       thumbnails: traverseList(data, ["videoDetails", "thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -37,6 +40,8 @@ class SongParser {
         artist: ArtistBasic(name: ''),
         album: null,
         duration: null,
+        date: ItemMetadata.date(renderer),
+        views: ItemMetadata.views(renderer),
         thumbnails: const [],
       );
     }
@@ -249,6 +254,8 @@ class SongParser {
             )
           : null,
       duration: Parser.parseDuration(durationText),
+      date: ItemMetadata.date(renderer),
+      views: ItemMetadata.views(renderer),
       thumbnails: thumbnails,
     );
   }
@@ -297,6 +304,8 @@ class SongParser {
           : null,
       duration: Parser.parseDuration(cleanedDuration) ??
           Parser.parseDuration(Parser.extractDurationText(item)),
+      date: ItemMetadata.date(item),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -326,6 +335,8 @@ class SongParser {
           : null,
       duration: Parser.parseDuration(duration?['text']?.toString()) ??
           Parser.parseDuration(Parser.extractDurationText(item)),
+      date: ItemMetadata.date(item),
+      views: ItemMetadata.views(item),
       thumbnails: traverseList(item, ["thumbnails"])
           .map((item) => ThumbnailFull.fromMap(item))
           .toList(),
@@ -350,6 +361,8 @@ class SongParser {
         artist: artistBasic,
         album: albumBasic,
         duration: null,
+        date: ItemMetadata.date(renderer),
+        views: ItemMetadata.views(renderer),
         thumbnails: thumbnails,
       );
     }
@@ -438,6 +451,8 @@ class SongParser {
       artist: artistBasic,
       album: albumBasic,
       duration: duration,
+      date: ItemMetadata.date(renderer),
+      views: ItemMetadata.views(renderer),
       thumbnails: thumbnails,
     );
   }

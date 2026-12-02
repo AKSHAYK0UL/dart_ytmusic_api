@@ -155,6 +155,8 @@ class SongDetailed implements SearchResult {
   final ArtistBasic artist;
   final AlbumBasic? album;
   final int? duration;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
 
   SongDetailed({
@@ -164,6 +166,8 @@ class SongDetailed implements SearchResult {
     required this.artist,
     this.album,
     this.duration,
+    this.date,
+    this.views,
     required this.thumbnails,
   });
 
@@ -175,6 +179,8 @@ class SongDetailed implements SearchResult {
         artist = ArtistBasic.fromMap(map['artist']),
         album = map['album'] != null ? AlbumBasic.fromMap(map['album']) : null,
         duration = map['duration'] as int?,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList();
@@ -187,6 +193,8 @@ class VideoDetailed implements SearchResult {
   final String name;
   final ArtistBasic artist;
   final int? duration;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
 
   VideoDetailed({
@@ -195,6 +203,8 @@ class VideoDetailed implements SearchResult {
     required this.name,
     required this.artist,
     this.duration,
+    this.date,
+    this.views,
     required this.thumbnails,
   });
 
@@ -205,6 +215,8 @@ class VideoDetailed implements SearchResult {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         duration = map['duration'] as int?,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList();
@@ -242,6 +254,8 @@ class AlbumDetailed implements SearchResult {
   final String name;
   final ArtistBasic artist;
   final int? year;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
 
   AlbumDetailed({
@@ -251,6 +265,8 @@ class AlbumDetailed implements SearchResult {
     required this.name,
     required this.artist,
     this.year,
+    this.date,
+    this.views,
     required this.thumbnails,
   });
 
@@ -262,6 +278,8 @@ class AlbumDetailed implements SearchResult {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         year = map['year'] as int?,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList();
@@ -273,6 +291,8 @@ class PlaylistDetailed implements SearchResult {
   final String playlistId;
   final String name;
   final ArtistBasic artist;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
 
   PlaylistDetailed({
@@ -280,6 +300,8 @@ class PlaylistDetailed implements SearchResult {
     required this.playlistId,
     required this.name,
     required this.artist,
+    this.date,
+    this.views,
     required this.thumbnails,
   });
 
@@ -289,6 +311,8 @@ class PlaylistDetailed implements SearchResult {
         playlistId = map['playlistId'] as String,
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList();
@@ -301,6 +325,8 @@ class SongFull implements SearchResult {
   final String name;
   final ArtistBasic artist;
   final int duration;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
   final List<dynamic> formats;
   final List<dynamic> adaptiveFormats;
@@ -311,6 +337,8 @@ class SongFull implements SearchResult {
     required this.name,
     required this.artist,
     required this.duration,
+    this.date,
+    this.views,
     required this.thumbnails,
     required this.formats,
     required this.adaptiveFormats,
@@ -323,6 +351,8 @@ class SongFull implements SearchResult {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         duration = map['duration'] as int,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList(),
@@ -341,6 +371,8 @@ class VideoFull {
   final String name;
   final ArtistBasic artist;
   final int duration;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
   final bool unlisted;
   final bool familySafe;
@@ -353,6 +385,8 @@ class VideoFull {
     required this.name,
     required this.artist,
     required this.duration,
+    this.date,
+    this.views,
     required this.thumbnails,
     required this.unlisted,
     required this.familySafe,
@@ -367,6 +401,8 @@ class VideoFull {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         duration = map['duration'] as int,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList(),
@@ -437,6 +473,8 @@ class AlbumFull {
   final String name;
   final ArtistBasic artist;
   final int? year;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
   List<SongDetailed> songs;
 
@@ -447,6 +485,8 @@ class AlbumFull {
     required this.name,
     required this.artist,
     this.year,
+    this.date,
+    this.views,
     required this.thumbnails,
     required this.songs,
   });
@@ -459,6 +499,8 @@ class AlbumFull {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         year = map['year'] as int?,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList(),
@@ -473,6 +515,8 @@ class PlaylistFull {
   final String name;
   final ArtistBasic artist;
   final int videoCount;
+  final String? date;
+  final int? views;
   final List<ThumbnailFull> thumbnails;
 
   PlaylistFull({
@@ -481,6 +525,8 @@ class PlaylistFull {
     required this.name,
     required this.artist,
     required this.videoCount,
+    this.date,
+    this.views,
     required this.thumbnails,
   });
 
@@ -491,6 +537,8 @@ class PlaylistFull {
         name = map['name'] as String,
         artist = ArtistBasic.fromMap(map['artist']),
         videoCount = map['videoCount'] as int,
+        date = map['date']?.toString(),
+        views = (map['views'] as num?)?.toInt(),
         thumbnails = (map['thumbnails'] as List)
             .map((item) => ThumbnailFull.fromMap(item))
             .toList();
