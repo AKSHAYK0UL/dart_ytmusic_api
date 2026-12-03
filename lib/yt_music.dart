@@ -78,8 +78,11 @@ class YTMusic {
   String? ytMusicHomeRawHtml;
   String? _cookieString;
   final Map<String, String> _cookieMap = {};
-  final Map<String, Future<int?>> _playerDurationCache = {};
-  final Map<String, int> _resolvedDurationCache = {};
+  final Map<String, Future<({int? duration, String? date, int? views})?>>
+      _playerMetadataCache = {};
+  final Map<String, ({int? duration, String? date, int? views})>
+      _resolvedMetadataCache = {};
+  final Map<String, String> _playlistDateCache = {};
 
   // Returns true if auth cookies have been loaded into the session.
   // When true, [getHome] returns a personalised feed and [reportPlayback]
@@ -450,50 +453,91 @@ class YTMusic {
     return null;
   }
 
-  void _cacheResolvedDuration(String videoId, int duration) {
-    if (duration <= 0) return;
-    if (_resolvedDurationCache.length >= 512 &&
-        !_resolvedDurationCache.containsKey(videoId)) {
-      _resolvedDurationCache.remove(_resolvedDurationCache.keys.first);
+  void _cacheResolvedMetadata(
+    String videoId, {
+    int? duration,
+    String? date,
+    int? views,
+  }) {
+    final existing = _resolvedMetadataCache[videoId];
+    final merged = (
+      duration: duration ?? existing?.duration,
+      date: (date != null && date.isNotEmpty) ? date : existing?.date,
+      views: views ?? existing?.views,
+    );
+    if (merged.duration == null && merged.date == null && merged.views == null) {
+      return;
     }
-    _resolvedDurationCache[videoId] = duration;
+    if (_resolvedMetadataCache.length >= 512 &&
+        !_resolvedMetadataCache.containsKey(videoId)) {
+      _resolvedMetadataCache.remove(_resolvedMetadataCache.keys.first);
+    }
+    _resolvedMetadataCache[videoId] = merged;
   }
 
-  Future<int?> _getPlayerDuration(String videoId) {
-    final resolvedCached = _resolvedDurationCache[videoId];
-    if (resolvedCached != null) {
-      return Future<int?>.value(resolvedCached);
+  Future<({int? duration, String? date, int? views})?> _getPlayerMetadata(
+      String videoId) {
+    final resolvedCached = _resolvedMetadataCache[videoId];
+    if (resolvedCached != null && resolvedCached.duration != null) {
+      return Future.value(resolvedCached);
     }
-    final cached = _playerDurationCache[videoId];
+    final cached = _playerMetadataCache[videoId];
     if (cached != null) return cached;
-    if (_playerDurationCache.length >= 256) {
-      _playerDurationCache.remove(_playerDurationCache.keys.first);
+    if (_playerMetadataCache.length >= 256) {
+      _playerMetadataCache.remove(_playerMetadataCache.keys.first);
     }
-    late final Future<int?> request;
+    late final Future<({int? duration, String? date, int? views})?> request;
     request = (() async {
       final data =
           await _fetchPlayer(videoId).timeout(const Duration(seconds: 4));
       final duration = int.tryParse(
           traverseString(data, ['videoDetails', 'lengthSeconds']) ?? '');
-      final resolved = duration != null && duration > 0 ? duration : null;
-      if (resolved != null) {
-        _cacheResolvedDuration(videoId, resolved);
-      } else if (identical(_playerDurationCache[videoId], request)) {
-        _playerDurationCache.remove(videoId);
+      final views = int.tryParse(
+          traverseString(data, ['videoDetails', 'viewCount']) ?? '');
+      final date = traverseString(data, [
+            'microformat',
+            'playerMicroformatRenderer',
+            'publishDate',
+          ]) ??
+          traverseString(data, [
+            'microformat',
+            'playerMicroformatRenderer',
+            'uploadDate',
+          ]);
+      final resolvedDuration =
+          duration != null && duration > 0 ? duration : null;
+      final resolved = (
+        duration: resolvedDuration,
+        date: (date != null && date.isNotEmpty) ? date : null,
+        views: views,
+      );
+      if (resolved.duration != null ||
+          resolved.date != null ||
+          resolved.views != null) {
+        _cacheResolvedMetadata(
+          videoId,
+          duration: resolved.duration,
+          date: resolved.date,
+          views: resolved.views,
+        );
+        return resolved;
       }
-      return resolved;
+      if (identical(_playerMetadataCache[videoId], request)) {
+        _playerMetadataCache.remove(videoId);
+      }
+      return null;
     })().catchError((_) {
-      if (identical(_playerDurationCache[videoId], request)) {
-        _playerDurationCache.remove(videoId);
+      if (identical(_playerMetadataCache[videoId], request)) {
+        _playerMetadataCache.remove(videoId);
       }
       return null;
     });
-    _playerDurationCache[videoId] = request;
+    _playerMetadataCache[videoId] = request;
     return request;
   }
 
-  Future<Map<String, int>> _getDurationsViaDataApi(
-      List<String> videoIds) async {
+  Future<Map<String, ({int? duration, String? date, int? views})>>
+      _getMetadataViaDataApi(List<String> videoIds) async {
     final apiKey = config['DATA_API_KEY'];
     if (apiKey == null || apiKey.isEmpty || videoIds.isEmpty) {
       return const {};
@@ -508,20 +552,18 @@ class YTMusic {
       final batch = videoIds.sublist(i, end);
       batchUris.add(
         Uri.parse(videosUrl).replace(queryParameters: <String, String>{
-          'part': 'contentDetails',
+          'part': 'contentDetails,snippet,statistics',
           'id': batch.join(','),
           'key': apiKey,
         }),
       );
     }
 
-    final durations = <String, int>{};
+    final metadata = <String, ({int? duration, String? date, int? views})>{};
     try {
       final responses = await Future.wait(
         batchUris.map(
-          (uri) => _client
-              .get(uri)
-              .timeout(const Duration(seconds: 4)),
+          (uri) => _client.get(uri).timeout(const Duration(seconds: 4)),
         ),
       );
       for (final response in responses) {
@@ -531,90 +573,141 @@ class YTMusic {
           for (final item in items) {
             if (item is! Map) continue;
             final id = item['id']?.toString() ?? '';
+            if (id.isEmpty) continue;
             final cd = item['contentDetails'];
-            if (id.isEmpty || cd is! Map) continue;
-            final dur = _parseIso8601Duration(cd['duration']?.toString() ?? '');
-            if (dur > 0) {
-              durations[id] = dur;
-              _cacheResolvedDuration(id, dur);
-            }
+            final sn = item['snippet'];
+            final st = item['statistics'];
+            final rawDur = cd is Map ? (cd['duration']?.toString() ?? '') : '';
+            final parsedDur = _parseIso8601Duration(rawDur);
+            final duration = parsedDur > 0 ? parsedDur : null;
+            final rawDate =
+                sn is Map ? (sn['publishedAt']?.toString().trim()) : null;
+            final date =
+                (rawDate != null && rawDate.isNotEmpty) ? rawDate : null;
+            final views = st is Map
+                ? int.tryParse(st['viewCount']?.toString() ?? '')
+                : null;
+            metadata[id] = (duration: duration, date: date, views: views);
+            _cacheResolvedMetadata(
+              id,
+              duration: duration,
+              date: date,
+              views: views,
+            );
           }
         }
       }
     } catch (_) {}
-    return durations;
+    return metadata;
   }
 
-  Future<Map<String, int>> _getPlayerDurations(List<String> videoIds) async {
+  Future<Map<String, ({int? duration, String? date, int? views})>>
+      _getVideoMetadataBatch(
+    List<String> videoIds, {
+    Set<String> needDurationIds = const {},
+  }) async {
     if (videoIds.isEmpty) return const {};
 
-    final durations = <String, int>{};
+    final metadata = <String, ({int? duration, String? date, int? views})>{};
     final uncachedIds = <String>[];
     for (final videoId in videoIds) {
-      final cached = _resolvedDurationCache[videoId];
-      if (cached != null) {
-        durations[videoId] = cached;
+      final cached = _resolvedMetadataCache[videoId];
+      if (cached != null &&
+          cached.duration != null &&
+          cached.date != null &&
+          cached.views != null) {
+        metadata[videoId] = cached;
       } else {
+        if (cached != null) metadata[videoId] = cached;
         uncachedIds.add(videoId);
       }
     }
 
-    if (uncachedIds.isEmpty) return durations;
+    if (uncachedIds.isEmpty) return metadata;
 
-    // Fast path: fetch up to 50 durations per HTTP GET via YouTube Data API v3.
-    final batchDurations = await _getDurationsViaDataApi(uncachedIds);
-    durations.addAll(batchDurations);
+    // Fast path: fetch duration, publishedAt date, and viewCount in 1 call per 50 IDs.
+    final batchMetadata = await _getMetadataViaDataApi(uncachedIds);
+    metadata.addAll(batchMetadata);
 
-    final remainingIds =
-        uncachedIds.where((id) => !durations.containsKey(id)).toList();
-    if (remainingIds.isEmpty) return durations;
+    // Only fall back to individual /player calls for items still missing duration.
+    final remainingDurationIds = uncachedIds.where((id) {
+      if (!needDurationIds.contains(id)) return false;
+      final meta = metadata[id];
+      return meta == null || meta.duration == null;
+    }).toList();
+    if (remainingDurationIds.isEmpty) return metadata;
 
-    // Fallback for any IDs not resolved by Data API.
     var nextIndex = 0;
-
     Future<void> worker() async {
-      while (nextIndex < remainingIds.length) {
-        final videoId = remainingIds[nextIndex++];
-        final duration = await _getPlayerDuration(videoId);
-        if (duration != null) durations[videoId] = duration;
+      while (nextIndex < remainingDurationIds.length) {
+        final videoId = remainingDurationIds[nextIndex++];
+        final meta = await _getPlayerMetadata(videoId);
+        if (meta != null) metadata[videoId] = meta;
       }
     }
 
-    final workerCount = remainingIds.length < 12 ? remainingIds.length : 12;
+    final workerCount =
+        remainingDurationIds.length < 12 ? remainingDurationIds.length : 12;
     await Future.wait(List.generate(workerCount, (_) => worker()));
-    return durations;
+    return metadata;
   }
 
-  // Fill missing list durations through bounded, cached player requests.
+  // Fill missing song duration, date, and views through batched Data API / cached player requests.
   Future<List<SongDetailed>> _hydrateSongDurations(
     List<SongDetailed> songs, {
-    Map<String, int>? preloadedDurations,
+    Map<String, ({int? duration, String? date, int? views})>? preloadedMetadata,
   }) async {
     final results = List<SongDetailed>.of(songs);
-    final missingIds = results
-        .where((song) => song.duration == null)
-        .map((song) => song.videoId)
-        .where((id) => RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(id))
-        .where((id) => preloadedDurations == null || !preloadedDurations.containsKey(id))
-        .toSet()
-        .toList();
-    final durations = <String, int>{
-      if (preloadedDurations != null) ...preloadedDurations,
-      if (missingIds.isNotEmpty) ...(await _getPlayerDurations(missingIds)),
+    final validIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+    final missingIds = <String>{};
+    final needDurationIds = <String>{};
+
+    for (final song in results) {
+      if (!validIdRegex.hasMatch(song.videoId)) continue;
+      final needsDuration = song.duration == null;
+      final needsDateOrViews =
+          song.date == null || song.date!.isEmpty || song.views == null;
+      if ((needsDuration || needsDateOrViews) &&
+          (preloadedMetadata == null ||
+              !preloadedMetadata.containsKey(song.videoId))) {
+        missingIds.add(song.videoId);
+      }
+      if (needsDuration) {
+        needDurationIds.add(song.videoId);
+      }
+    }
+
+    final metadata = <String, ({int? duration, String? date, int? views})>{
+      if (preloadedMetadata != null) ...preloadedMetadata,
+      if (missingIds.isNotEmpty)
+        ...(await _getVideoMetadataBatch(
+          missingIds.toList(),
+          needDurationIds: needDurationIds,
+        )),
     };
+
     for (var i = 0; i < results.length; i++) {
       final song = results[i];
-      final duration = durations[song.videoId];
-      if (song.duration != null || duration == null) continue;
+      final meta = metadata[song.videoId];
+      if (meta == null) continue;
+      final newDuration = song.duration ?? meta.duration;
+      final newDate =
+          (song.date != null && song.date!.isNotEmpty) ? song.date : meta.date;
+      final newViews = song.views ?? meta.views;
+      if (newDuration == song.duration &&
+          newDate == song.date &&
+          newViews == song.views) {
+        continue;
+      }
       results[i] = SongDetailed(
         type: song.type,
         videoId: song.videoId,
         name: song.name,
         artist: song.artist,
         album: song.album,
-        duration: duration,
-        date: song.date,
-        views: song.views,
+        duration: newDuration,
+        date: newDate,
+        views: newViews,
         thumbnails: song.thumbnails,
       );
     }
@@ -623,33 +716,143 @@ class YTMusic {
 
   Future<List<VideoDetailed>> _hydrateVideoDurations(
     List<VideoDetailed> videos, {
-    Map<String, int>? preloadedDurations,
+    Map<String, ({int? duration, String? date, int? views})>? preloadedMetadata,
   }) async {
     final results = List<VideoDetailed>.of(videos);
-    final missingIds = results
-        .where((video) => video.duration == null)
-        .map((video) => video.videoId)
-        .where((id) => RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(id))
-        .where((id) => preloadedDurations == null || !preloadedDurations.containsKey(id))
-        .toSet()
-        .toList();
-    final durations = <String, int>{
-      if (preloadedDurations != null) ...preloadedDurations,
-      if (missingIds.isNotEmpty) ...(await _getPlayerDurations(missingIds)),
+    final validIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+    final missingIds = <String>{};
+    final needDurationIds = <String>{};
+
+    for (final video in results) {
+      if (!validIdRegex.hasMatch(video.videoId)) continue;
+      final needsDuration = video.duration == null;
+      final needsDateOrViews =
+          video.date == null || video.date!.isEmpty || video.views == null;
+      if ((needsDuration || needsDateOrViews) &&
+          (preloadedMetadata == null ||
+              !preloadedMetadata.containsKey(video.videoId))) {
+        missingIds.add(video.videoId);
+      }
+      if (needsDuration) {
+        needDurationIds.add(video.videoId);
+      }
+    }
+
+    final metadata = <String, ({int? duration, String? date, int? views})>{
+      if (preloadedMetadata != null) ...preloadedMetadata,
+      if (missingIds.isNotEmpty)
+        ...(await _getVideoMetadataBatch(
+          missingIds.toList(),
+          needDurationIds: needDurationIds,
+        )),
     };
+
     for (var i = 0; i < results.length; i++) {
       final video = results[i];
-      final duration = durations[video.videoId];
-      if (video.duration != null || duration == null) continue;
+      final meta = metadata[video.videoId];
+      if (meta == null) continue;
+      final newDuration = video.duration ?? meta.duration;
+      final newDate = (video.date != null && video.date!.isNotEmpty)
+          ? video.date
+          : meta.date;
+      final newViews = video.views ?? meta.views;
+      if (newDuration == video.duration &&
+          newDate == video.date &&
+          newViews == video.views) {
+        continue;
+      }
       results[i] = VideoDetailed(
         type: video.type,
         videoId: video.videoId,
         name: video.name,
         artist: video.artist,
-        duration: duration,
-        date: video.date,
-        views: video.views,
+        duration: newDuration,
+        date: newDate,
+        views: newViews,
         thumbnails: video.thumbnails,
+      );
+    }
+    return results;
+  }
+
+  Future<List<PlaylistDetailed>> _hydratePlaylistDates(
+      List<PlaylistDetailed> playlists) async {
+    final apiKey = config['DATA_API_KEY'];
+    if (apiKey == null || apiKey.isEmpty || playlists.isEmpty) {
+      return playlists;
+    }
+
+    final results = List<PlaylistDetailed>.of(playlists);
+    final missingIds = <String>{};
+    for (final p in results) {
+      if (p.date != null && p.date!.isNotEmpty) continue;
+      final normalized =
+          p.playlistId.startsWith('VL') ? p.playlistId.substring(2) : p.playlistId;
+      if (normalized.isNotEmpty && !_playlistDateCache.containsKey(normalized)) {
+        missingIds.add(normalized);
+      }
+    }
+
+    if (missingIds.isNotEmpty) {
+      const playlistsUrl = 'https://www.googleapis.com/youtube/v3/playlists';
+      const batchSize = 50;
+      final idList = missingIds.toList();
+      final batchUris = <Uri>[];
+      for (var i = 0; i < idList.length; i += batchSize) {
+        final end =
+            (i + batchSize) > idList.length ? idList.length : (i + batchSize);
+        batchUris.add(
+          Uri.parse(playlistsUrl).replace(queryParameters: <String, String>{
+            'part': 'snippet',
+            'id': idList.sublist(i, end).join(','),
+            'key': apiKey,
+          }),
+        );
+      }
+      try {
+        final responses = await Future.wait(
+          batchUris.map(
+            (uri) => _client.get(uri).timeout(const Duration(seconds: 4)),
+          ),
+        );
+        for (final response in responses) {
+          if (response.statusCode == 200) {
+            final body = json.decode(response.body) as Map<String, dynamic>;
+            final items = body['items'] as List<dynamic>? ?? const [];
+            for (final item in items) {
+              if (item is! Map) continue;
+              final id = item['id']?.toString() ?? '';
+              final publishedAt =
+                  item['snippet']?['publishedAt']?.toString().trim();
+              if (id.isNotEmpty &&
+                  publishedAt != null &&
+                  publishedAt.isNotEmpty) {
+                if (_playlistDateCache.length >= 256) {
+                  _playlistDateCache.remove(_playlistDateCache.keys.first);
+                }
+                _playlistDateCache[id] = publishedAt;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    for (var i = 0; i < results.length; i++) {
+      final p = results[i];
+      if (p.date != null && p.date!.isNotEmpty) continue;
+      final normalized =
+          p.playlistId.startsWith('VL') ? p.playlistId.substring(2) : p.playlistId;
+      final cachedDate = _playlistDateCache[normalized];
+      if (cachedDate == null) continue;
+      results[i] = PlaylistDetailed(
+        type: p.type,
+        playlistId: p.playlistId,
+        name: p.name,
+        artist: p.artist,
+        date: cachedDate,
+        views: p.views,
+        thumbnails: p.thumbnails,
       );
     }
     return results;
@@ -659,19 +862,36 @@ class YTMusic {
     final songs = <SongDetailed>[];
     final videos = <VideoDetailed>[];
     final missingIds = <String>{};
+    final needDurationIds = <String>{};
     final validIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
 
     for (final section in sections) {
       for (final item in section.contents) {
         if (item is SongDetailed) {
           songs.add(item);
-          if (item.duration == null && validIdRegex.hasMatch(item.videoId)) {
-            missingIds.add(item.videoId);
+          if (validIdRegex.hasMatch(item.videoId)) {
+            if (item.duration == null ||
+                item.date == null ||
+                item.date!.isEmpty ||
+                item.views == null) {
+              missingIds.add(item.videoId);
+            }
+            if (item.duration == null) {
+              needDurationIds.add(item.videoId);
+            }
           }
         } else if (item is VideoDetailed) {
           videos.add(item);
-          if (item.duration == null && validIdRegex.hasMatch(item.videoId)) {
-            missingIds.add(item.videoId);
+          if (validIdRegex.hasMatch(item.videoId)) {
+            if (item.duration == null ||
+                item.date == null ||
+                item.date!.isEmpty ||
+                item.views == null) {
+              missingIds.add(item.videoId);
+            }
+            if (item.duration == null) {
+              needDurationIds.add(item.videoId);
+            }
           }
         }
       }
@@ -679,11 +899,14 @@ class YTMusic {
 
     if (missingIds.isEmpty) return;
 
-    final preloaded = await _getPlayerDurations(missingIds.toList());
+    final preloaded = await _getVideoMetadataBatch(
+      missingIds.toList(),
+      needDurationIds: needDurationIds,
+    );
     final hydratedSongs =
-        await _hydrateSongDurations(songs, preloadedDurations: preloaded);
+        await _hydrateSongDurations(songs, preloadedMetadata: preloaded);
     final hydratedVideos =
-        await _hydrateVideoDurations(videos, preloadedDurations: preloaded);
+        await _hydrateVideoDurations(videos, preloadedMetadata: preloaded);
     var songIndex = 0;
     var videoIndex = 0;
     for (final section in sections) {
@@ -1057,37 +1280,135 @@ class YTMusic {
     }).toList();
   }
 
-  /// Performs a search specifically for songs with the given query and returns a list of song details.
-  Future<List<SongDetailed>> searchSongs(String query) async {
-    final searchData = await constructRequest(
-      "search",
-      body: {
-        "query": query,
-        "params": "Eg-KAQwIARAAGAAgACgAMABqChAEEAMQCRAFEAo%3D"
-      },
+  Future<SearchPage<T>> _searchShelfPaginated<T>(
+    String query, {
+    required String params,
+    required T Function(dynamic item) parser,
+    required String Function(T item) idOf,
+    String? continuationToken,
+    int minResults = 50,
+    int maxPages = 4,
+  }) async {
+    final items = <T>[];
+    final seenIds = <String>{};
+    final seenTokens = <String>{};
+
+    void addRawResponse(dynamic response) {
+      final rawList =
+          traverseList(response, ["musicResponsiveListItemRenderer"]);
+      for (final raw in rawList) {
+        final parsed = parser(raw);
+        final id = idOf(parsed);
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+        items.add(parsed);
+      }
+    }
+
+    String? nextToken = continuationToken;
+    var pagesFetched = 0;
+
+    if (nextToken == null) {
+      final firstPage = await constructRequest(
+        "search",
+        body: {"query": query, "params": params},
+      );
+      addRawResponse(firstPage);
+      nextToken = _extractContinuationToken(firstPage);
+      pagesFetched = 1;
+    }
+
+    while (nextToken != null &&
+        nextToken.isNotEmpty &&
+        nextToken != 'null' &&
+        (continuationToken != null
+            ? pagesFetched == 0
+            : items.length < minResults) &&
+        pagesFetched < maxPages) {
+      if (!seenTokens.add(nextToken)) break;
+      pagesFetched++;
+      try {
+        final contData = await constructRequest(
+          "search",
+          query: {"continuation": nextToken, "ctoken": nextToken},
+        );
+        addRawResponse(contData);
+        nextToken = _extractContinuationToken(contData);
+      } catch (_) {
+        break;
+      }
+    }
+
+    final remainingToken = (nextToken != null &&
+            nextToken.isNotEmpty &&
+            nextToken != 'null' &&
+            !seenTokens.contains(nextToken))
+        ? nextToken
+        : null;
+
+    return SearchPage<T>(
+      items: items,
+      continuationToken: remainingToken,
     );
-
-    final results =
-        traverseList(searchData, ["musicResponsiveListItemRenderer"]);
-    final mappedResults = results.map(SongParser.parseSearchResult).toList();
-
-    return _hydrateSongDurations(mappedResults);
   }
 
-  /// Performs a search specifically for videos with the given query and returns a list of video details.
-  Future<List<VideoDetailed>> searchVideos(String query) async {
-    final searchData = await constructRequest(
-      "search",
-      body: {
-        "query": query,
-        "params": "Eg-KAQwIABABGAAgACgAMABqChAEEAMQCRAFEAo%3D"
-      },
+  // Performs a paginated search for songs with metadata hydration.
+  Future<SearchPage<SongDetailed>> searchSongsPaginated(
+    String query, {
+    String? continuationToken,
+    int minResults = 50,
+  }) async {
+    final page = await _searchShelfPaginated<SongDetailed>(
+      query,
+      params: "Eg-KAQwIARAAGAAgACgAMABqChAEEAMQCRAFEAo%3D",
+      parser: SongParser.parseSearchResult,
+      idOf: (s) => s.videoId,
+      continuationToken: continuationToken,
+      minResults: minResults,
     );
+    final hydrated = await _hydrateSongDurations(page.items);
+    return SearchPage<SongDetailed>(
+      items: hydrated,
+      continuationToken: page.continuationToken,
+    );
+  }
 
-    final videos = traverseList(searchData, ["musicResponsiveListItemRenderer"])
-        .map(VideoParser.parseSearchResult)
-        .toList();
-    return _hydrateVideoDurations(videos);
+  // Performs a search specifically for songs with the given query and returns at least [minResults] items where available.
+  Future<List<SongDetailed>> searchSongs(
+    String query, {
+    int minResults = 50,
+  }) async {
+    final page = await searchSongsPaginated(query, minResults: minResults);
+    return page.items;
+  }
+
+  // Performs a paginated search for videos with metadata hydration.
+  Future<SearchPage<VideoDetailed>> searchVideosPaginated(
+    String query, {
+    String? continuationToken,
+    int minResults = 50,
+  }) async {
+    final page = await _searchShelfPaginated<VideoDetailed>(
+      query,
+      params: "Eg-KAQwIABABGAAgACgAMABqChAEEAMQCRAFEAo%3D",
+      parser: VideoParser.parseSearchResult,
+      idOf: (v) => v.videoId,
+      continuationToken: continuationToken,
+      minResults: minResults,
+    );
+    final hydrated = await _hydrateVideoDurations(page.items);
+    return SearchPage<VideoDetailed>(
+      items: hydrated,
+      continuationToken: page.continuationToken,
+    );
+  }
+
+  // Performs a search specifically for videos with the given query and returns at least [minResults] items where available.
+  Future<List<VideoDetailed>> searchVideos(
+    String query, {
+    int minResults = 50,
+  }) async {
+    final page = await searchVideosPaginated(query, minResults: minResults);
+    return page.items;
   }
 
   /// Performs a search specifically for artists with the given query and returns a list of artist details.
@@ -1130,9 +1451,11 @@ class YTMusic {
       },
     );
 
-    return traverseList(searchData, ["musicResponsiveListItemRenderer"])
+    final playlists = traverseList(
+            searchData, ["musicResponsiveListItemRenderer"])
         .map(PlaylistParser.parseSearchResult)
         .toList();
+    return _hydratePlaylistDates(playlists);
   }
 
   /// Retrieves detailed information about a song given its video ID.

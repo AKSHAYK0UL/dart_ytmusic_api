@@ -144,7 +144,7 @@ class ItemMetadata {
       return null;
     }
     final containsViewLabel =
-        RegExp(r'\bviews?\b', caseSensitive: false).hasMatch(text);
+        RegExp(r'\b(?:views?|plays?)\b', caseSensitive: false).hasMatch(text);
     if (!containsViewLabel && !assumeCount) return null;
     final pattern = assumeCount && !containsViewLabel
         ? RegExp(r'^\s*([\d,.]+)\s*([KMBT]?)\s*$', caseSensitive: false)

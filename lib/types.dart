@@ -698,3 +698,17 @@ class HomeSection {
                 .replaceAll(RegExp(r'^_|_$'), ''),
         contents = map['contents'] as List<dynamic>;
 }
+
+// Paginated search result returned by paginated search endpoints.
+class SearchPage<T> {
+  final List<T> items;
+  final String? continuationToken;
+
+  const SearchPage({
+    required this.items,
+    this.continuationToken,
+  });
+
+  bool get hasMore =>
+      continuationToken != null && continuationToken!.isNotEmpty;
+}
